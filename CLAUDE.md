@@ -10,7 +10,7 @@
 | Локально | `~/Dropbox/DEV/safety` |
 | VPS | Dhost, `/var/www/safety`; актуальная инструкция — `DEPLOY.md` |
 | Прод | worldsafetyindex.org |
-| Стек | Next.js 14 + Express + общий PostgreSQL 16/PostGIS, Docker; ML не запущен |
+| Стек | Next.js 15 + Express + общий PostgreSQL 16/PostGIS, Docker; ML не запущен |
 
 ## Как ведётся работа
 
@@ -29,5 +29,5 @@
 ## Команды
 
 Тесты: `cd backend && npm test`.
-Деплой: `docker compose -p safety -f docker-compose.prod.yml -f docker-compose.dhost.yml up -d --build --wait`.
+Деплой: GitHub Actions после main/manual; первое подключение и серверный откат — `deploy/README.md`.
 Подробности, восстановление и бэкапы — `DEPLOY.md`.

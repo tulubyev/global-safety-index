@@ -1,3 +1,5 @@
+'use client';
+
 import dynamic from 'next/dynamic';
 
 const AppContent = dynamic(() => import('@/components/AppContent'), { ssr: false });

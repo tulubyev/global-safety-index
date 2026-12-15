@@ -1,0 +1,79 @@
+---
+services:
+  safety-api:
+    container_name: safety-api
+    restart: always
+    expose:
+    - '3001'
+    env_file:
+    - "/var/www/safety/backend/.env"
+    networks:
+    - traefik-public
+    - safety-internal
+    - dhost-database
+    labels:
+    - traefik.enable=true
+    - traefik.docker.network=traefik-public
+    - traefik.http.routers.safety-api.rule=(Host(`worldsafetyindex.org`) || Host(`www.worldsafetyindex.org`))
+      && PathPrefix(`/api/`)
+    - traefik.http.routers.safety-api.entrypoints=websecure
+    - traefik.http.routers.safety-api.tls.certresolver=letsencrypt
+    - traefik.http.routers.safety-api.priority=20
+    - traefik.http.services.safety-api.loadbalancer.server.port=3001
+    healthcheck:
+      test:
+      - CMD
+      - wget
+      - "-qO-"
+      - http://localhost:3001/health
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    image: "${SAFETY_API_IMAGE:?Set SAFETY_API_IMAGE}"
+  safety-frontend:
+    container_name: safety-frontend
+    restart: always
+    expose:
+    - '3000'
+    environment:
+    - NODE_ENV=production
+    - HOSTNAME=0.0.0.0
+    - NEXT_PUBLIC_API_URL=https://worldsafetyindex.org
+    depends_on:
+      safety-api:
+        condition: service_healthy
+    networks:
+    - traefik-public
+    - safety-internal
+    labels:
+    - traefik.enable=true
+    - traefik.docker.network=traefik-public
+    - traefik.http.routers.safety.rule=Host(`worldsafetyindex.org`) || Host(`www.worldsafetyindex.org`)
+    - traefik.http.routers.safety.entrypoints=websecure
+    - traefik.http.routers.safety.tls.certresolver=letsencrypt
+    - traefik.http.routers.safety.priority=10
+    - traefik.http.services.safety.loadbalancer.server.port=3000
+    image: "${SAFETY_FRONTEND_IMAGE:?Set SAFETY_FRONTEND_IMAGE}"
+    healthcheck:
+      test:
+      - CMD
+      - wget
+      - "-q"
+      - "-T"
+      - '5'
+      - "-O"
+      - "/dev/null"
+      - http://127.0.0.1:3000/
+      interval: 10s
+      timeout: 8s
+      retries: 6
+      start_period: 20s
+networks:
+  traefik-public:
+    name: traefik-public
+    external: true
+  safety-internal:
+    driver: bridge
+  dhost-database:
+    external: true
+    name: dhost-database

@@ -1,0 +1,124 @@
+name: Build and deploy Safety
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: safety-${{ github.event_name == 'pull_request' && github.ref || 'production' }}
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22.23.4'
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci
+        working-directory: backend
+      - run: npm test
+        working-directory: backend
+      - run: python3 -m unittest discover -s deploy -p 'test_deploy.py'
+      - run: bash -n deploy/deploy.sh deploy/bootstrap.sh
+      - run: npm ci && npm audit --omit=dev --audit-level=high
+        working-directory: frontend
+
+  images:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        component: [api, frontend]
+        include:
+          - component: api
+            context: backend
+          - component: frontend
+            context: frontend
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        if: github.event_name != 'pull_request'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: ${{ matrix.context }}
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ghcr.io/tulubyev/global-safety-index-${{ matrix.component }}:${{ github.sha }}
+          labels: org.opencontainers.image.source=https://github.com/tulubyev/global-safety-index
+          build-args: NEXT_PUBLIC_API_URL=https://worldsafetyindex.org
+          cache-from: type=gha,scope=safety-${{ matrix.component }}
+          cache-to: type=gha,mode=max,scope=safety-${{ matrix.component }}
+
+  deploy:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && vars.DEPLOY_ENABLED == 'true'
+    needs: images
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      contents: read
+    environment: production
+    steps:
+      - name: Deploy exact image pair over restricted SSH
+        env:
+          DEPLOY_SHA: ${{ github.sha }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          current_sha="$(gh api repos/tulubyev/global-safety-index/git/ref/heads/main --jq .object.sha)"
+          test "$current_sha" = "$DEPLOY_SHA" || { echo 'Refusing a stale deployment; main has moved'; exit 1; }
+          : "${DEPLOY_HOST:?Missing DEPLOY_HOST}"
+          : "${DEPLOY_USER:?Missing DEPLOY_USER}"
+          : "${DEPLOY_SSH_KEY:?Missing DEPLOY_SSH_KEY}"
+          : "${DEPLOY_KNOWN_HOSTS:?Missing DEPLOY_KNOWN_HOSTS}"
+          install -d -m 700 ~/.ssh
+          trap 'rm -f ~/.ssh/safety_deploy_key' EXIT
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/safety_deploy_key
+          chmod 600 ~/.ssh/safety_deploy_key
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          ssh -T -i ~/.ssh/safety_deploy_key -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=20 \
+            "$DEPLOY_USER@$DEPLOY_HOST" "deploy $DEPLOY_SHA"
+      - name: Check public website and database metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --retry 4 --retry-delay 3 --max-time 30 \
+            https://worldsafetyindex.org/ -o /dev/null
+          curl --fail --silent --show-error --retry 4 --retry-delay 3 --max-time 30 \
+            https://worldsafetyindex.org/api/meta -o meta.json
+          python3 - <<'PY'
+          import json
+          with open('meta.json') as f:
+              data = json.load(f)
+          assert data['countries'] > 0 and data['updated'], data
+          print(data)
+          PY
